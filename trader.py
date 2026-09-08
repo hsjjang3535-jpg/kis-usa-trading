@@ -278,6 +278,19 @@ def _downgrade_to_sim(symbol: str) -> None:
     us_sim.downgrade_live_to_sim(symbol)
 
 
+def _format_live_buy_error(err: Exception) -> str:
+    msg = str(err)
+    if "APBK1664" in msg:
+        hol = market_hours.us_holiday_name()
+        if hol:
+            return (
+                f"{msg} · NY 휴장({hol}) — "
+                f"{market_hours.session_context()}"
+            )
+        return f"{msg} · {market_hours.session_context()}"
+    return msg
+
+
 def _execute_live_buy(ev: dict, buy_fx: float | None) -> None:
     symbol = ev["symbol"]
     exchange = ev["exchange"]
@@ -374,7 +387,7 @@ def _dispatch_events(events: list[dict]) -> None:
                     _execute_live_buy(ev, buy_fx)
                 except Exception as e:
                     print(f"[실전매수 실패] {e}")
-                    err = str(e)
+                    err = _format_live_buy_error(e)
                     if "APBK1672" in err or "ETP" in err.upper():
                         us_screener.mark_etp(ev["symbol"])
                     us_sim.abort_live_entry(ev["symbol"])
