@@ -43,7 +43,9 @@ _last_screen_key = ""
 _loop_errors = 0
 _last_error_notify_at: datetime | None = None
 _last_report_try: dict[str, datetime] = {}
+_sell_fail_until: dict[str, float] = {}  # symbol → monotonic 재시도 허용 시각
 REPORT_RETRY_SEC = 600
+SELL_FAIL_COOLDOWN_SEC = float(os.getenv("US_SELL_FAIL_COOLDOWN_SEC", "180"))
 
 
 def _notify_loop_error(exc: Exception) -> None:
@@ -315,19 +317,94 @@ def _execute_live_buy(ev: dict, buy_fx: float | None) -> None:
 
 
 def _execute_live_sell(ev: dict, skw: dict) -> bool:
+    """실전 매도. 잔고와 수량 불일치·APBK0988을 처리하고 실패 스팸을 막음."""
     symbol = ev["symbol"]
     exchange = ev["exchange"]
-    qty = int(ev["quantity"])
-    before_qty = kis_us_api.get_holding_qty(symbol, exchange)
+    wanted = int(ev["quantity"])
+    now_m = time.monotonic()
+    until = _sell_fail_until.get(symbol.upper(), 0.0)
+    if until > now_m:
+        # 쿨다운 중 — 포지션 복원 후 다음 주기에 재시도
+        print(f"[실전매도] {symbol} 쿨다운 {until - now_m:.0f}초 남음 — 스킵")
+        us_sim.rollback_close(ev)
+        return False
+
+    try:
+        held = kis_us_api.get_holding_qty(symbol, exchange)
+    except Exception as e:
+        print(f"[실전매도] {symbol} 잔고조회 실패: {e}")
+        held = -1
+
+    if held == 0:
+        dropped = us_sim.drop_position(symbol)
+        _sell_fail_until.pop(symbol.upper(), None)
+        notifier.notify_error(
+            f"실전 매도 중단 — {symbol} 계좌 잔고 0주 "
+            f"(봇 기록 {wanted}주 폐기, 손익 미집계)",
+            key=f"sell-orphan:{symbol}",
+            force=True,
+        )
+        print(f"[실전매도] {symbol} 잔고0 → 포지션 폐기 {dropped}")
+        return True  # 처리 완료(재시도 불필요)
+
+    qty = wanted
+    if held > 0 and held < wanted:
+        print(f"[실전매도] {symbol} 수량보정 {wanted}→{held} (실잔고)")
+        qty = held
+        ev["quantity"] = qty
+
+    if qty < 1:
+        us_sim.drop_position(symbol)
+        return True
+
     order_px = _limit_sell_price(float(ev["sell_price"]))
-    kis_us_api.sell_us_stock(symbol, qty, order_px, exchange)
+    before_qty = held if held >= 0 else kis_us_api.get_holding_qty(symbol, exchange)
+
+    try:
+        kis_us_api.sell_us_stock(symbol, qty, order_px, exchange)
+    except Exception as e:
+        err = str(e)
+        if "APBK0988" in err:
+            try:
+                held2 = kis_us_api.get_holding_qty(symbol, exchange)
+            except Exception:
+                held2 = -1
+            if held2 == 0:
+                us_sim.drop_position(symbol)
+                _sell_fail_until.pop(symbol.upper(), None)
+                notifier.notify_error(
+                    f"실전 매도 중단 — {symbol} APBK0988 + 잔고 0주 (포지션 폐기)",
+                    key=f"sell-0988-zero:{symbol}",
+                    force=True,
+                )
+                return True
+            if held2 > 0 and held2 < qty:
+                print(f"[실전매도] {symbol} APBK0988 → {held2}주로 1회 재시도")
+                try:
+                    kis_us_api.sell_us_stock(symbol, held2, order_px, exchange)
+                    qty = held2
+                    ev["quantity"] = qty
+                    before_qty = held2
+                except Exception as e2:
+                    _mark_sell_fail(symbol, e2)
+                    raise e2
+            else:
+                _mark_sell_fail(symbol, e)
+                raise
+        else:
+            _mark_sell_fail(symbol, e)
+            raise
+
     if not kis_us_api.wait_for_holding_decrease(symbol, exchange, before_qty, qty):
         us_sim.rollback_close(ev)
+        _mark_sell_fail(symbol, RuntimeError("미체결"))
         notifier.notify_error(
-            f"실전 매도 미체결 — {symbol} (재시도 필요, 손익 미집계)"
+            f"실전 매도 미체결 — {symbol} (재시도 필요, 손익 미집계)",
+            key=f"sell-unfilled:{symbol}",
         )
         return False
     us_sim.commit_trade(ev)
+    _sell_fail_until.pop(symbol.upper(), None)
     notifier.notify_live_sell(
         symbol, exchange, qty,
         ev["buy_price"], ev["sell_price"],
@@ -336,6 +413,11 @@ def _execute_live_sell(ev: dict, skw: dict) -> bool:
     )
     _defense_after_live_trade()
     return True
+
+
+def _mark_sell_fail(symbol: str, err: Exception | BaseException) -> None:
+    _sell_fail_until[symbol.upper()] = time.monotonic() + SELL_FAIL_COOLDOWN_SEC
+    print(f"[실전매도] {symbol} 실패 쿨다운 {SELL_FAIL_COOLDOWN_SEC:g}초: {err}")
 
 
 def _check_sim() -> None:
@@ -408,7 +490,10 @@ def _dispatch_events(events: list[dict]) -> None:
                 except Exception as e:
                     print(f"[실전매도 실패] {e}")
                     us_sim.rollback_close(ev)
-                    notifier.notify_error(f"실전 매도 실패(재시도 필요): {e}")
+                    notifier.notify_error(
+                        f"실전 매도 실패(재시도 필요): {e}",
+                        key=f"sell-fail:{ev.get('symbol')}:{type(e).__name__}",
+                    )
             else:
                 notifier.notify_sim_sell(
                     ev["symbol"], ev["exchange"], ev["quantity"],
@@ -576,7 +661,10 @@ def _session_end_close() -> None:
                             pass
                     except Exception as e:
                         us_sim.rollback_close(trade)
-                        notifier.notify_error(f"정규장종료 실전매도 실패: {e}")
+                        notifier.notify_error(
+                            f"정규장종료 실전매도 실패: {e}",
+                            key=f"sell-eod:{trade.get('symbol')}",
+                        )
                 else:
                     notifier.notify_sim_sell(
                         trade["symbol"], trade["exchange"], trade["quantity"],
@@ -597,7 +685,10 @@ def _session_end_close() -> None:
                             pass
                     except Exception as e:
                         us_sim.rollback_close(trade)
-                        notifier.notify_error(f"정규장종료 병렬실전매도 실패: {e}")
+                        notifier.notify_error(
+                            f"정규장종료 병렬실전매도 실패: {e}",
+                            key=f"sell-eod-paper:{trade.get('symbol')}",
+                        )
                 else:
                     notifier.notify_sim_sell(
                         trade["symbol"], trade["exchange"], trade["quantity"],

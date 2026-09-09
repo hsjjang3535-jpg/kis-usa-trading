@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import os
 import re
+import time
 
 import requests
 from dotenv import load_dotenv
@@ -12,6 +13,10 @@ load_dotenv()
 BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN")
 CHAT_ID = os.getenv("TELEGRAM_CHAT_ID")
 _HTML_TAG_RE = re.compile(r"</?b>")
+# 동일 오류 알림 스팸 방지 (초)
+ERROR_COOLDOWN_SEC = float(os.getenv("US_ERROR_NOTIFY_COOLDOWN_SEC", "300"))
+_last_error_key: str = ""
+_last_error_at: float = 0.0
 
 
 def send(message: str) -> bool:
@@ -46,8 +51,22 @@ def _post(message: str, *, html: bool) -> bool:
         return False
 
 
-def notify_error(msg: str) -> None:
-    send(f"⚠️ <b>[US봇 오류]</b>\n{msg}")
+def notify_error(msg: str, *, key: str | None = None, force: bool = False) -> bool:
+    """오류 알림. 같은 key는 ERROR_COOLDOWN_SEC 동안 1회만."""
+    global _last_error_key, _last_error_at
+    now = time.monotonic()
+    err_key = (key or msg).strip()[:160]
+    if (
+        not force
+        and err_key
+        and err_key == _last_error_key
+        and (now - _last_error_at) < ERROR_COOLDOWN_SEC
+    ):
+        print(f"[텔레그램] 오류 알림 쿨다운 스킵: {err_key[:80]}")
+        return False
+    _last_error_key = err_key
+    _last_error_at = now
+    return send(f"⚠️ <b>[US봇 오류]</b>\n{msg}")
 
 
 def _fx_buy_line(buy_fx: float | None) -> str:

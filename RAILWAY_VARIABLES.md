@@ -55,6 +55,8 @@
 | `US_WATCHLIST` | `AAPL:NAS,...` | 동적 실패 시 폴백 / 고정 모드 |
 | `US_POLL_INTERVAL_MIN` | `5` | 정규장 점검 주기(분) — 신규 진입·스크리너 |
 | `US_EXIT_POLL_SEC` | `60` | 보유 종목 손절·익절만 (초). 매수 후에만 동작 |
+| `US_SELL_FAIL_COOLDOWN_SEC` | `180` | 실전 매도 실패 후 같은 종목 재시도 대기(초) |
+| `US_ERROR_NOTIFY_COOLDOWN_SEC` | `300` | 동일 오류 텔레그램 알림 최소 간격(초) |
 | `US_SIM_AMOUNT_USD` | `750` | 시뮬 1회 가상 매수(USD, ≈100만원) |
 | `US_SIM_STOP_LOSS_PCT` | `2.0` | 손절 % |
 | `US_SIM_TAKE_PROFIT_PCT` | `6.0` | 익절 % (하드). 왕복수수료~0.5% 반영 기본 |

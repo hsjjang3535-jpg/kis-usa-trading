@@ -262,6 +262,18 @@ def abort_live_entry(symbol: str) -> None:
         del _paper[sym]
 
 
+def drop_position(symbol: str) -> dict | None:
+    """고아 포지션 제거 (실잔고 0 / 매도불가). 손익 장부에는 넣지 않음."""
+    global _open
+    sym = symbol.upper()
+    if _open and _open.get("symbol") == sym:
+        dropped = dict(_open)
+        _open = None
+        return dropped
+    pos = _paper.pop(sym, None)
+    return dict(pos) if pos else None
+
+
 def downgrade_live_to_sim(symbol: str) -> None:
     """실주문 실패 시 해당 포지션만 시뮬로 전환."""
     global _open
