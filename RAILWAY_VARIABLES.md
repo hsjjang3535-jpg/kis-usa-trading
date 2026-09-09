@@ -20,6 +20,7 @@
 |----------|--------|------|
 | `ENABLE_US_SIM` | `true` | 미국 시뮬 ON |
 | `ENABLE_US_LIVE_ORDERS` | `false` | 실주문 ON. 선별 통과분만 실전 |
+| `US_FORCE_SIM_ONLY` | `true` | **전체 시뮬 강제**. `true`면 `ENABLE_US_LIVE_ORDERS`가 true여도 실전 OFF |
 | `US_LIVE_MAX_POSITIONS` | `3` | 세션당 실전 진입 최대 횟수. 동시 보유는 `US_MAX_TOTAL_USD`로 ≈2종 |
 | `US_LIVE_WARMUP_MIN` | `25` | 개장 후 N분 동안 실전 금지(시뮬만). 초반 슬롯 소진 방지 |
 | `US_LIVE_MAX_PER_CHECK` | `1` | 점검(폴링)당 실전 최대 건수. 점수 1등만 실전 |
@@ -86,6 +87,6 @@
 ## 체크리스트
 
 - [ ] 국내 봇과 **다른** Railway 서비스/프로젝트
-- [ ] `ENABLE_US_LIVE_ORDERS=false`
+- [ ] `US_FORCE_SIM_ONLY=true` (전체 시뮬) 또는 실전 시 `false` + `ENABLE_US_LIVE_ORDERS=true`
 - [ ] 통합증거금 신청된 계좌
 - [ ] 시작 텔레그램에 `🇺🇸 미국주식 봇 시작` 표시

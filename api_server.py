@@ -80,7 +80,11 @@ def health():
         "us_regular": market_hours.is_us_regular_session(),
         "sim_enabled": us_sim.is_enabled(),
         "sim_open": us_sim.get_open(),
-        "live_orders": os.getenv("ENABLE_US_LIVE_ORDERS", "false").lower() == "true",
+        "live_orders": (
+            os.getenv("US_FORCE_SIM_ONLY", "true").lower() != "true"
+            and os.getenv("ENABLE_US_LIVE_ORDERS", "false").lower() == "true"
+        ),
+        "force_sim_only": os.getenv("US_FORCE_SIM_ONLY", "true").lower() == "true",
     })
 
 

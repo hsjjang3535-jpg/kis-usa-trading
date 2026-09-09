@@ -5,7 +5,7 @@
   - 미국 정규장(ET 09:30~16:00) 중 N분마다 시뮬 체크
   - NY 12:00 이후 중간 보고 (세션 중 1회, 창이 아니라 이후 재시도)
   - 장 종료 시 강제청산 + 마감 보고 (주말 넘어서도 미발송이면 재시도)
-  - 실전 주문: ENABLE_US_LIVE_ORDERS=true 일 때만 (기본 OFF)
+  - 실전 주문: US_FORCE_SIM_ONLY=false 이고 ENABLE_US_LIVE_ORDERS=true 일 때만 (기본 전체 시뮬)
 """
 from __future__ import annotations
 
@@ -34,7 +34,8 @@ STATE_FILE = Path(__file__).resolve().parent / "trading_state.json"
 POLL_MIN = int(os.getenv("US_POLL_INTERVAL_MIN", "5"))
 # 보유 포지션 손절·익절만 (초). 신규 진입 스캔과 분리.
 EXIT_POLL_SEC = int(os.getenv("US_EXIT_POLL_SEC", "60"))
-LIVE_ORDERS = os.getenv("ENABLE_US_LIVE_ORDERS", "false").lower() == "true"
+LIVE_ORDERS = us_sim.LIVE_ORDERS
+FORCE_SIM_ONLY = us_sim.FORCE_SIM_ONLY
 MID_REPORT_HOUR_NY = int(os.getenv("US_MID_REPORT_HOUR_NY", "12"))
 
 _last_ran: dict[str, str] = {}
@@ -452,7 +453,7 @@ def _check_exits() -> None:
 def _dispatch_events(events: list[dict]) -> None:
     for ev in events:
         if ev.get("action") == "buy":
-            is_live = bool(ev.get("is_live"))
+            is_live = bool(ev.get("is_live")) and LIVE_ORDERS
             buy_fx = ev.get("buy_fx")
             try:
                 buy_fx = float(buy_fx) if buy_fx else None
@@ -482,7 +483,7 @@ def _dispatch_events(events: list[dict]) -> None:
                     buy_fx=buy_fx,
                 )
         elif ev.get("action") == "sell":
-            is_live = bool(ev.get("is_live"))
+            is_live = bool(ev.get("is_live")) and LIVE_ORDERS
             skw = _sell_notify_kwargs(ev)
             if is_live:
                 try:
@@ -651,7 +652,7 @@ def _session_end_close() -> None:
         pos = us_sim.get_open()
         if pos:
             price = _px(pos["symbol"], pos["exchange"]) or float(pos["buy_price"])
-            was_live = bool(pos.get("is_live"))
+            was_live = bool(pos.get("is_live")) and LIVE_ORDERS
             trade = us_sim.force_close(price, "정규장 종료 청산", record=not was_live)
             if trade:
                 skw = _sell_notify_kwargs(trade)
@@ -675,7 +676,7 @@ def _session_end_close() -> None:
 
         for sym, ppos in list(us_sim.get_paper_positions().items()):
             price = _px(sym, ppos["exchange"]) or float(ppos["buy_price"])
-            was_live = bool(ppos.get("is_live"))
+            was_live = bool(ppos.get("is_live")) and LIVE_ORDERS
             trade = us_sim.force_close_paper(sym, price, "정규장 종료 청산", record=not was_live)
             if trade:
                 skw = _sell_notify_kwargs(trade)
@@ -711,6 +712,12 @@ def _session_end_close() -> None:
 def main() -> None:
     print("=== KIS 미국주식 봇 시작 (국내 봇과 분리) ===")
     _load_state()
+    demoted: list[str] = []
+    if not LIVE_ORDERS:
+        demoted = us_sim.demote_all_live_to_sim()
+        if demoted:
+            print(f"[시뮬전용] 실전 포지션 → 시뮬: {', '.join(demoted)}")
+            _save_state()
     try:
         status = us_defense.refresh(trades_today=us_sim.get_trades_today())
         us_defense.notify_if_triggered(notifier.send, status)
@@ -735,13 +742,22 @@ def main() -> None:
     _run_screen(force=True, notify=False)
     preview = us_screener.format_watchlist_preview(8)
     stats = us_screener.get_last_stats()
-    live_line = "OFF"
     if LIVE_ORDERS:
         live_line = (
             f"ON 선별 최대 {us_sim.LIVE_MAX_POSITIONS}종 "
             f"(워밍업{us_sim.LIVE_WARMUP_MIN:g}분·점검당{us_sim.LIVE_MAX_PER_CHECK}"
             f"·점수≥{us_sim.LIVE_MIN_SCORE:g}"
             f"{'·S시뮬' if us_sim.LIVE_BLOCK_S else ''})"
+        )
+    elif FORCE_SIM_ONLY:
+        live_line = "OFF · 전체 시뮬 강제 (US_FORCE_SIM_ONLY)"
+    else:
+        live_line = "OFF"
+    demote_note = ""
+    if demoted:
+        demote_note = (
+            f"\n🔁 기존 실전 기록 → 시뮬 전환: {', '.join(demoted)}"
+            f"\n⚠️ 계좌에 남은 미국주식은 앱에서 수동 확인·매도"
         )
     notifier.send(
         f"🇺🇸 <b>미국주식 봇 시작</b> — {market_hours.now_kst().strftime('%Y-%m-%d %H:%M')} KST\n"
@@ -758,7 +774,8 @@ def main() -> None:
         f"시뮬: {'ON' if us_sim.is_enabled() else 'OFF'} "
         f"(${us_sim.SIM_AMOUNT_USD:g}) / "
         f"실전: {live_line} "
-        f"(${us_sim.LIVE_AMOUNT_USD:g}/회 · 총한도 ${us_sim.MAX_TOTAL_USD:g})\n"
+        f"(${us_sim.LIVE_AMOUNT_USD:g}/회 · 총한도 ${us_sim.MAX_TOTAL_USD:g})"
+        f"{demote_note}\n"
         f"🛡️ {us_defense.format_status_line()}\n"
         f"병렬시뮬: {'ON' if us_sim.PARALLEL_SIM else 'OFF'} "
         f"(최대 {us_sim.MAX_SIM_POSITIONS}종) · "

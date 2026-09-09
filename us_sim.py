@@ -28,7 +28,12 @@ import us_screener
 KST = ZoneInfo("Asia/Seoul")
 
 ENABLED = os.getenv("ENABLE_US_SIM", "true").lower() == "true"
-LIVE_ORDERS = os.getenv("ENABLE_US_LIVE_ORDERS", "false").lower() == "true"
+# 손실 과다로 기본 전체 시뮬. 실전 재개: US_FORCE_SIM_ONLY=false + ENABLE_US_LIVE_ORDERS=true
+FORCE_SIM_ONLY = os.getenv("US_FORCE_SIM_ONLY", "true").lower() == "true"
+LIVE_ORDERS = (
+    (not FORCE_SIM_ONLY)
+    and os.getenv("ENABLE_US_LIVE_ORDERS", "false").lower() == "true"
+)
 # 1종목 예산 ≈100만원 (USD, 환율에 따라 변동)
 SIM_AMOUNT_USD = float(os.getenv("US_SIM_AMOUNT_USD", "750"))
 LIVE_AMOUNT_USD = float(os.getenv("US_LIVE_AMOUNT_USD", os.getenv("US_SIM_AMOUNT_USD", "750")))
@@ -272,6 +277,22 @@ def drop_position(symbol: str) -> dict | None:
         return dropped
     pos = _paper.pop(sym, None)
     return dict(pos) if pos else None
+
+
+def demote_all_live_to_sim() -> list[str]:
+    """실전 OFF 시 내부 실전 플래그를 시뮬로 내림 (신규·청산 모두 시뮬)."""
+    demoted: list[str] = []
+    global _open
+    if _open and (_open.get("is_live") or _open.get("live_intent")):
+        _open["is_live"] = False
+        _open["live_intent"] = False
+        demoted.append(str(_open.get("symbol") or "?"))
+    for sym, pos in _paper.items():
+        if pos.get("is_live") or pos.get("live_intent"):
+            pos["is_live"] = False
+            pos["live_intent"] = False
+            demoted.append(str(sym))
+    return demoted
 
 
 def downgrade_live_to_sim(symbol: str) -> None:
