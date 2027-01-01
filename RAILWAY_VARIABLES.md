@@ -66,6 +66,14 @@
 | `US_MAX_SIM_POSITIONS` | `5` | 병렬 시뮬 최대 종목 수 |
 | `US_SKIP_NOTIFY_INTERVAL_MIN` | `120` | 워치 스킵 사유 텔레그램 요약 주기(분). 개장 직후는 생략 |
 | `US_MID_REPORT_HOUR_NY` | `12` | 정규장 중간 보고 (NY 시각 이후 세션 중 1회, 놓치면 재시도) |
+| `ENABLE_US_SWING_SIM` | `true` | 20일선 눌림 스윙 시뮬. 실주문 없음 |
+| `ENABLE_US_OVERNIGHT_SIM` | `true` | 종가 강도 오버나잇 시뮬. 다음 정규장 시가 청산 |
+| `US_ALT_MAX_POSITIONS` | `4` | 스윙+오버나잇 동시 보유 상한 |
+| `US_ALT_AMOUNT_USD` | `750` | 추가 시뮬 1회 가상 매수(USD) |
+| `US_SWING_STOP_PCT` | `4.0` | 스윙 손절 % |
+| `US_SWING_TAKE_PCT` | `8.0` | 스윙 익절 % |
+| `US_SWING_MAX_HOLD` | `5` | 스윙 최대 보유 거래일 |
+| `US_ALT_CLOSE_SCAN_MIN` | `375` | 개장 후 이 분이 지나면 장마감 스캔 1회 (15:45 ET) |
 | `US_LOOP_STALE_SEC` | `300` | 정규장 중 루프 5분 무응답 시 헬스 503 → Railway 재시작 |
 | `US_HEARTBEAT_HOUR_KST` | `22` | 일일 하트비트(KST) |
 | `API_SECRET` | (임의) | `/health` 보호용 |

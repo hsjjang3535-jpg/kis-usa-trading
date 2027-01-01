@@ -23,6 +23,7 @@ import api_server
 import kis_us_api
 import market_hours
 import notifier
+import us_alt
 import us_defense
 import us_screener
 import us_sim
@@ -90,13 +91,17 @@ def _run_loop_tick(
         session_open_notified = True
         last_poll_min = tmin
         _check_sim()
+        _dispatch_alt(us_alt.on_session_open())
         last_exit_at = time.monotonic()
     _was_in_session = in_session
 
     if not in_session:
         _maybe_closing_report_backup()
+        _maybe_week_report()
 
     if in_session:
+        if us_alt.overnight_exit_due(_trading_day()):
+            _dispatch_alt(us_alt.on_session_open())
         _maybe_mid_report()
         did_full = False
         if last_poll_min < 0 or tmin - last_poll_min >= POLL_MIN or tmin < last_poll_min:
@@ -106,10 +111,13 @@ def _run_loop_tick(
             _check_sim()
             last_exit_at = time.monotonic()
             did_full = True
+        if us_alt.close_scan_due(_trading_day(), market_hours.minutes_since_open()):
+            _dispatch_alt(us_alt.on_close_scan())
+            _save_state()
         # 보유 중이면 신규 스캔과 별도로 손절·익절만 자주 점검
         if (
             not did_full
-            and us_sim.has_open_positions()
+            and (us_sim.has_open_positions() or us_alt.has_open())
             and EXIT_POLL_SEC > 0
             and (time.monotonic() - last_exit_at) >= EXIT_POLL_SEC
         ):
@@ -164,6 +172,7 @@ def _save_state() -> None:
     state = {
         "date": _trading_day(),
         "us_sim": us_sim.dump_state(),
+        "us_alt": us_alt.dump_state(),
         "us_defense": us_defense.dump_state(),
         "reports": {
             "mid_report": _last_ran.get("mid_report", ""),
@@ -185,6 +194,7 @@ def _load_state() -> None:
     try:
         state = json.loads(STATE_FILE.read_text(encoding="utf-8"))
         us_sim.load_state(state.get("us_sim"))
+        us_alt.load_state(state.get("us_alt"))
         us_defense.load_state(state.get("us_defense"))
         if us_defense.dump_state().get("pause_until"):
             print(
@@ -228,6 +238,7 @@ def _reset_if_new_day() -> None:
             print(f"[일별 초기화 보류] {prev} 마감보고 대기")
             _maybe_closing_report_backup()
             return
+        us_alt.archive_day_trades(prev, us_sim.get_trades_today())
         us_sim.reset_daily()
         _save_state()
         print(f"[일별 초기화] US세션일 {today} (NY)")
@@ -438,16 +449,35 @@ def _check_sim() -> None:
 
 def _check_exits() -> None:
     """보유 종목 손절·익절만 (신규 진입 스캔 없음)."""
-    if not us_sim.is_enabled():
-        return
-    if not us_sim.has_open_positions():
+    if not us_sim.has_open_positions() and not us_alt.has_open():
         return
     try:
-        events = us_sim.run_exit_check()
-        _dispatch_events(events)
+        if us_sim.is_enabled() and us_sim.has_open_positions():
+            events = us_sim.run_exit_check()
+            _dispatch_events(events)
+        _dispatch_alt(us_alt.on_intraday())
     except Exception as e:
         print(f"[US청산점검] 오류: {e}")
         notifier.notify_error(f"US 청산점검 오류: {e}")
+
+
+def _dispatch_alt(events: list[dict]) -> None:
+    """추가 시뮬 체결만 알림. 실주문은 넣지 않는다."""
+    for ev in events or []:
+        if ev.get("action") == "buy":
+            notifier.notify_sim_buy(
+                ev["symbol"], ev["exchange"], ev["quantity"],
+                ev["price"], ev["reason"], buy_fx=ev.get("buy_fx"),
+            )
+        elif ev.get("action") == "sell":
+            notifier.notify_sim_sell(
+                ev["symbol"], ev["exchange"], ev["quantity"],
+                ev["buy_price"], ev["sell_price"],
+                ev["profit_pct"], ev["sell_reason"],
+                net_pct=ev.get("net_pct"),
+            )
+    if events:
+        _save_state()
 
 
 def _dispatch_events(events: list[dict]) -> None:
@@ -585,6 +615,23 @@ def _run_mid_report() -> None:
         _save_state()
 
 
+def _maybe_week_report() -> None:
+    """마감 보고가 먼저 나간 뒤 주간 보고만 실패한 경우를 재시도."""
+    if market_hours.is_us_regular_session():
+        return
+    day = market_hours.last_completed_session_day()
+    if not _report_sent("closing", day):
+        return
+    text = us_alt.week_report_text(day)
+    if not text:
+        return
+    if not _report_retry_ok("week"):
+        return
+    if notifier.send(text):
+        us_alt.mark_week_reported(day)
+        _save_state()
+
+
 def _run_closing_report(ny_day: str | None = None) -> None:
     """미국 정규장 마감 — 최종 손익 보고 (1회/세션)."""
     ny_day = ny_day or market_hours.last_completed_session_day()
@@ -594,10 +641,14 @@ def _run_closing_report(ny_day: str | None = None) -> None:
         return
     print(f"[US보고] 장마감 보고 (NY {ny_day})")
 
+    us_alt.archive_day_trades(ny_day, us_sim.get_trades_today())
     lines = us_sim.format_session_report(closing=True, ny_day=ny_day)
     _append_watchlist_section(lines)
     if notifier.send("\n".join(lines)):
         _mark_report_sent("closing", ny_day)
+        week = us_alt.week_report_text(ny_day)
+        if week and notifier.send(week):
+            us_alt.mark_week_reported(ny_day)
         _save_state()
 
 
@@ -783,6 +834,10 @@ def main() -> None:
         f"점검 주기: {POLL_MIN}분 · 보유청산 {EXIT_POLL_SEC}초 · "
         f"스크린 {us_screener.SCREEN_INTERVAL_MIN}분\n"
         f"보고: 중간 NY {MID_REPORT_HOUR_NY:02d}:00 이후 · 마감 NY 종료(미발송 시 재시도)\n"
+        f"추가시뮬: 스윙={'ON' if us_alt.ENABLE_SWING else 'OFF'} / "
+        f"오버나잇={'ON' if us_alt.ENABLE_OVERNIGHT else 'OFF'} "
+        f"(최대 {us_alt.MAX_POSITIONS}종, 실주문 없음)\n"
+        f"주간보고: 그 주 마지막 미국 거래일 마감 후\n"
         f"⚠️ 국내 kis-trading-bot과 별도 Railway 서비스"
     )
 
